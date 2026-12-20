@@ -36,17 +36,22 @@ test('schedule, edit and cancel a reply, then deliver a due reply to the same ta
       .toMatch(/^(done|review|waiting)$/);
     await app.open(`/p/${project.id}/tasks/${id}/chat`);
     await screen.getByRole('textbox', /Reply to the agent|Continue|Message the agent/).fill('Check the summary later');
+    await screen.getByRole('button', /Options/).tap();
     await screen.getByRole('button', 'Send later').tap();
-    await screen.getByLabel(/Delivery time/).fill('2099-12-20T13:00');
+    await screen.getByLabel('Date', { exact: true }).fill('2099-12-20');
+    await screen.getByLabel('Time (server time zone)').fill('13:00');
     await screen.getByRole('button', 'Schedule reply').tap();
     await expect(screen.getByText('Check the summary later', { exact: true })).toBeVisible();
+    await app.open('/tasks');
+    await expect(screen.getByText(/^Reply at .* UTC$/)).toBeVisible();
+    await app.open(`/p/${project.id}/tasks/${id}/chat`);
 
     await screen.getByRole('button', 'Edit', { exact: true }).tap();
     await screen.getByLabel('Scheduled reply text').fill('Revisit the test fixture');
     await screen.getByRole('button', 'Save', { exact: true }).tap();
     await expect(screen.getByText('Revisit the test fixture', { exact: true })).toBeVisible();
     await screen.getByRole('button', 'Cancel', { exact: true }).tap();
-    await expect(screen.getByRole('button', 'Send later')).toBeVisible();
+    await expect.poll(async () => scheduledReplyReadSchema.parse(await call(`${path}/scheduled-reply`)).reply).toBeNull();
 
     const text = 'Now verify this fixture again';
     await call(`${path}/scheduled-reply`, 'POST', { text, dueAt: new Date(Date.now() + 2_000).toISOString() });

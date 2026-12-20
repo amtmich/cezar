@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { queryScope, zonedParts, zonedWallTimeToUtc } from '@open-mercato/cezar-api-client'
 
 import { scheduledReplyApi } from '@/api/client'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { ScheduleDateTimeFields } from '@/components/start-time-picker'
 import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toaster'
 
@@ -36,12 +36,13 @@ function parseTime(value: string, zone: string): string {
   return new Date(at).toISOString()
 }
 
-export function ScheduledReplyControl({ runId, draftText, blocked, onSchedule }: {
+export function useScheduledReplyControl({ runId, draftText, blocked, onSchedule }: {
   runId: string
   draftText: string
   blocked?: string
   onSchedule: (schedule: () => Promise<unknown>) => Promise<unknown>
 }) {
+  const queryClient = useQueryClient()
   const api = scheduledReplyApi(runId)
   const query = useQuery({
     queryKey: [queryScope(), 'scheduled-reply', runId],
@@ -50,11 +51,12 @@ export function ScheduledReplyControl({ runId, draftText, blocked, onSchedule }:
     refetchInterval: (query) => query.state.data?.reply ? 5_000 : false,
   })
   const [mode, setMode] = useState<'create' | 'edit' | 'reschedule'>()
+  const [date, setDate] = useState('')
   const [time, setTime] = useState('')
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const data = query.data
-  if (!data) return null
+  if (!data) return { option: null, card: null }
   const { reply, timeZone, cancellationReason } = data
   const scheduleBlocked = blocked ?? (data.enabled ? undefined : 'Scheduling is disabled on this server.')
   const canEdit = reply && reply.status !== 'unknown' && reply.status !== 'delivering'
@@ -63,6 +65,7 @@ export function ScheduledReplyControl({ runId, draftText, blocked, onSchedule }:
     setBusy(true)
     try {
       await action()
+      void queryClient.invalidateQueries({ queryKey: ['workspace', 'runs-index'] })
       setMode(undefined)
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error))
@@ -72,7 +75,40 @@ export function ScheduledReplyControl({ runId, draftText, blocked, onSchedule }:
     }
   }
 
-  return (
+  const editor = mode && (mode === 'create' ? !reply : canEdit) ? (
+    <form className="flex flex-wrap items-end gap-2 rounded-md border bg-background p-3" onSubmit={(event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      void perform(async () => {
+        if (mode === 'create') {
+          if (scheduleBlocked) throw new Error(scheduleBlocked)
+          const dueAt = parseTime(`${date}T${time}`, timeZone)
+          await onSchedule(() => api.create({ text: draftText, dueAt }))
+        } else if (reply && mode === 'edit') {
+          await api.edit({ expectedRevision: reply.revision, text })
+        } else if (reply) {
+          await api.edit({ expectedRevision: reply.revision, dueAt: parseTime(`${date}T${time}`, timeZone) })
+        }
+      })
+    }}>
+      {mode === 'edit' ? <Textarea aria-label="Scheduled reply text" required value={text} onChange={(event) => setText(event.target.value)} />
+        : <ScheduleDateTimeFields timeZone={timeZone} date={date} time={time}
+            onDateChange={setDate} onTimeChange={setTime} required />}
+      <Button type="submit" size="sm" disabled={busy}>{mode === 'create' ? 'Schedule reply' : 'Save'}</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setMode(undefined)}>Close</Button>
+    </form>
+  ) : null
+  const option = !reply ? (
+    <div className="w-full space-y-2">
+      {mode === 'create' ? editor : (
+        <Button type="button" size="sm" variant="outline" disabled={busy || !!scheduleBlocked || !draftText.trim()}
+          onClick={() => { setDate(''); setTime(''); setMode('create') }}>Send later</Button>
+      )}
+      {scheduleBlocked ? <p className="text-xs text-muted-foreground">{scheduleBlocked}</p> : null}
+    </div>
+  ) : null
+
+  const card = reply || cancellationReason ? (
     <div className="space-y-2 text-sm" data-slot="scheduled-reply">
       {reply ? (
         <div className="space-y-2 rounded-md border bg-background p-3">
@@ -87,7 +123,7 @@ export function ScheduledReplyControl({ runId, draftText, blocked, onSchedule }:
           <div className="flex flex-wrap gap-2">
             {canEdit ? <>
               <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setText(reply.text); setMode('edit') }}>Edit</Button>
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setTime(''); setMode('reschedule') }}>Reschedule</Button>
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setDate(''); setTime(''); setMode('reschedule') }}>Reschedule</Button>
               <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void perform(() => api.deliver(reply.status === 'failed' ? 'retry' : 'send-now', reply.revision))}>
                 {reply.status === 'failed' ? 'Retry' : 'Send now'}
               </Button>
@@ -97,38 +133,10 @@ export function ScheduledReplyControl({ runId, draftText, blocked, onSchedule }:
             ) : null}
           </div>
         </div>
-      ) : (
-        <div className="flex items-center gap-2">
-          <Button type="button" size="sm" variant="ghost" disabled={busy || !!scheduleBlocked || !draftText.trim()}
-            onClick={() => { setTime(''); setMode('create') }}>Send later</Button>
-          {scheduleBlocked ? <span className="text-xs text-muted-foreground">{scheduleBlocked}</span> : null}
-        </div>
-      )}
-      {!reply && cancellationReason ? <p className="text-xs text-muted-foreground">{cancellationReason}</p> : null}
-      {mode && (mode === 'create' ? !reply : canEdit) ? (
-        <form className="flex flex-wrap items-end gap-2 rounded-md border bg-background p-3" onSubmit={(event) => {
-          event.preventDefault()
-          void perform(async () => {
-            if (mode === 'create') {
-              if (scheduleBlocked) throw new Error(scheduleBlocked)
-              const dueAt = parseTime(time, timeZone)
-              await onSchedule(() => api.create({ text: draftText, dueAt }))
-            } else if (reply && mode === 'edit') {
-              await api.edit({ expectedRevision: reply.revision, text })
-            } else if (reply) {
-              await api.edit({ expectedRevision: reply.revision, dueAt: parseTime(time, timeZone) })
-            }
-          })
-        }}>
-          {mode === 'edit' ? <Textarea aria-label="Scheduled reply text" required value={text} onChange={(event) => setText(event.target.value)} />
-            : <label className="grid gap-1">
-              <span>Delivery time ({timeZone})</span>
-              <Input type="datetime-local" value={time} onChange={(event) => setTime(event.target.value)} required />
-            </label>}
-          <Button type="submit" size="sm" disabled={busy}>{mode === 'create' ? 'Schedule reply' : 'Save'}</Button>
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setMode(undefined)}>Close</Button>
-        </form>
       ) : null}
+      {!reply && cancellationReason ? <p className="text-xs text-muted-foreground">{cancellationReason}</p> : null}
+      {mode !== 'create' ? editor : null}
     </div>
-  )
+  ) : null
+  return { option, card }
 }

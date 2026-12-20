@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { useMemo, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 
 import { useSkills } from '@/api/queries'
 import type { ApiRun } from '@open-mercato/cezar-api-client'
@@ -22,7 +22,7 @@ import {
 import type { ContinueAction } from './follow-up-engine'
 import { useStopRun } from './run-confirm-dialog'
 import { RunEnginePills } from './run-engine'
-import { ScheduledReplyControl } from './scheduled-reply'
+import { useScheduledReplyControl } from './scheduled-reply'
 import type { Draft } from './thread-draft'
 
 /**
@@ -104,6 +104,20 @@ export function TaskComposer({
         ...(continueAction.effortOffered ? [{ id: 'effort', label: 'Effort', control: continueAction.effort }] : []),
       ]
     : []
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const scheduledReply = useScheduledReplyControl({
+    runId: run.id,
+    draftText: draft.text,
+    blocked: draft.images.length ? 'Remove attachments to schedule a reply.'
+      : hasDiffComments ? 'Send or remove diff comments before scheduling a reply.' : undefined,
+    onSchedule: async (schedule) => {
+      await draft.submit(schedule)
+      setOptionsOpen(false)
+    },
+  })
+  if (scheduledReply.option) {
+    optionRows.push({ id: 'scheduled-reply', label: 'Delivery', wide: true, control: scheduledReply.option })
+  }
   // While the agent is working, the empty box's send button is ■ Stop — where the reader is
   // looking when they decide the agent is going the wrong way. `waiting` is not "working": the
   // agent is waiting on the reader, so there the button stays a reply (Finish closes the session).
@@ -112,6 +126,7 @@ export function TaskComposer({
 
   return (
     <>
+      {scheduledReply.card}
       <Composer
         // The draft store's first host (#939). Controlled on BOTH seams — text and attachments — so
         // leaving the task mid-sentence and coming back restores the message exactly as it was left.
@@ -162,7 +177,7 @@ export function TaskComposer({
         footerEnd={footerStatus}
         // The same labelled panel /new opens, under the same trigger; nothing here is remembered
         // per project, so the eyebrow is just its name.
-        options={{ eyebrow: 'Options', rows: optionRows }}
+        options={{ eyebrow: 'Options', rows: optionRows, open: optionsOpen, onOpenChange: setOptionsOpen }}
         // Continuing with nothing typed is the legacy one-click Continue, and pending diff comments
         // are a message on their own.
         allowEmptySubmit={continuable || hasDiffComments}
@@ -178,14 +193,6 @@ export function TaskComposer({
         autocompleteSkills
         quickReplies
         getMentionCandidates={getMentionCandidates}
-      />
-      <ScheduledReplyControl
-        key={run.id}
-        runId={run.id}
-        draftText={draft.text}
-        blocked={draft.images.length ? 'Remove attachments to schedule a reply.'
-          : hasDiffComments ? 'Send or remove diff comments before scheduling a reply.' : undefined}
-        onSchedule={(schedule) => draft.submit(schedule)}
       />
       {stopRun.dialog}
     </>

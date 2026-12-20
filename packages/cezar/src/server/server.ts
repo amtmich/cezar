@@ -1,6 +1,6 @@
 import { randomUUID as scheduledReplyId } from 'node:crypto';
 import { scheduledReplyCreateSchema, scheduledReplyPatchSchema, scheduledReplyRevisionSchema, scheduledReplyDeleteQuerySchema, scheduledReplyActionParamSchema, scheduledReplyActionResponseSchema } from '@open-mercato/cezar-contract';
-import { ScheduledReplyStore } from '../automations/scheduled-reply-store.ts';
+import { listScheduledReplies, ScheduledReplyStore } from '../automations/scheduled-reply-store.ts';
 import { activeScheduledReply, deliverScheduledReply, editableScheduledReply, scheduledReplyInputMarker } from './scheduled-replies.ts';
 import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
@@ -9747,9 +9747,18 @@ export function createAppParts(deps: ServerDeps) {
           owned ? owned.store.listRuns() : readRunIndexFromDisk(join(project.root, '.ai/cezar'))
         ).sort(byLastActivityDesc);
         if (recent.length > RUNS_INDEX_PER_PROJECT) truncated.push(project.id);
+        const scheduledReplies = new Map<string, NonNullable<RunIndexEntry['scheduledReply']>>();
+        try {
+          for (const reply of listScheduledReplies(join(project.root, '.ai/cezar'))) {
+            if (reply.status === 'accepted' || reply.status === 'cancelled') continue;
+            scheduledReplies.set(reply.runId, { dueAt: reply.dueAt, status: reply.status });
+          }
+        } catch { /* An unreadable reply store must not hide the project's tasks. */ }
         const mentioned: number[] = [];
         for (const run of recent.slice(0, RUNS_INDEX_PER_PROJECT)) {
-          runs.push(runIndexEntry(project.id, run));
+          const reply = scheduledReplies.get(run.id);
+          const entry = runIndexEntry(project.id, run);
+          runs.push(reply ? { ...entry, scheduledReply: reply } : entry);
           mentioned.push(...mentionedReferenceNumbers(run));
         }
         if (mentioned.length > 0) {

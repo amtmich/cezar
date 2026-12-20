@@ -281,11 +281,20 @@ export function StartTimePopover({ state, trigger = 'split' }: { state: StartTim
       {resetReason && !disabledReason && <p id={eligibilityId} className="text-sm text-muted-foreground">{resetReason}</p>}
       {optionsError && <Button type="button" variant="outline" onClick={() => setOptionsAttempt(n => n + 1)}>Retry options</Button>}
       {disabledReason && <p id={eligibilityId} role="status" className="text-sm text-muted-foreground">{disabledReason}</p>}
-      {value?.start.kind === 'at' && <div className="space-y-2">
-        <p className="text-sm text-muted-foreground">{currentOptions ? `Server time zone: ${currentOptions.timeZone}` : 'Loading server time zone…'}</p>
-        <label className="block text-sm">Date<Input aria-describedby={describedBy} onBlur={() => setTouched(true)} aria-invalid={(touched && errors.date) || timeError ? true : undefined} type="date" max="9999-12-31" value={value.start.date} onChange={e => onChange({ start: { ...value.start as AtStart, date: e.target.value } })} /></label>
-        <label className="block text-sm">Time (server time zone)<Input aria-describedby={describedBy} onBlur={() => setTouched(true)} aria-invalid={(touched && errors.time) || timeError ? true : undefined} type="time" value={validTime(value.start) ? `${pad(value.start.hour)}:${pad(value.start.minute)}` : ''} onChange={e => { const [hour, minute] = e.target.value ? e.target.value.split(':').map(Number) : [-1, -1]; onChange({ start: { ...value.start as AtStart, hour: hour ?? -1, minute: minute ?? -1 } }) }} /></label>
-      </div>}
+      {value?.start.kind === 'at' && <ScheduleDateTimeFields
+        timeZone={currentOptions?.timeZone}
+        date={value.start.date}
+        time={validTime(value.start) ? `${pad(value.start.hour)}:${pad(value.start.minute)}` : ''}
+        onDateChange={date => onChange({ start: { ...value.start as AtStart, date } })}
+        onTimeChange={time => {
+          const [hour, minute] = time ? time.split(':').map(Number) : [-1, -1]
+          onChange({ start: { ...value.start as AtStart, hour: hour ?? -1, minute: minute ?? -1 } })
+        }}
+        describedBy={describedBy}
+        onBlur={() => setTouched(true)}
+        dateInvalid={Boolean((touched && errors.date) || timeError)}
+        timeInvalid={Boolean((touched && errors.time) || timeError)}
+      />}
       {value && !disabledReason && <>
         {value.start.kind === 'usage-reset' && currentOptions?.usageReset.available && <p className="text-sm text-muted-foreground">{currentOptions.usageReset.provider === 'claude'
           ? 'The task waits until your Claude usage limit resets, then starts. Cezar knows the reset time from limits your earlier Claude tasks hit.'
@@ -300,4 +309,33 @@ export function StartTimePopover({ state, trigger = 'split' }: { state: StartTim
       {(message || visibleFieldMessage) && <p id={errorId} role="alert" className="text-sm text-destructive">{message || visibleFieldMessage}</p>}
     </PopoverContent>
   </Popover>
+}
+
+export function ScheduleDateTimeFields({
+  timeZone, date, time, onDateChange, onTimeChange, describedBy, onBlur, dateInvalid, timeInvalid, required,
+}: {
+  timeZone?: string
+  date: string
+  time: string
+  onDateChange: (date: string) => void
+  onTimeChange: (time: string) => void
+  describedBy?: string
+  onBlur?: () => void
+  dateInvalid?: boolean
+  timeInvalid?: boolean
+  required?: boolean
+}) {
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-muted-foreground">{timeZone ? `Server time zone: ${timeZone}` : 'Loading server time zone…'}</p>
+      <label className="block text-sm">Date
+        <Input aria-describedby={describedBy} onBlur={onBlur} aria-invalid={dateInvalid || undefined}
+          type="date" max="9999-12-31" required={required} value={date} onChange={event => onDateChange(event.target.value)} />
+      </label>
+      <label className="block text-sm">Time (server time zone)
+        <Input aria-describedby={describedBy} onBlur={onBlur} aria-invalid={timeInvalid || undefined}
+          type="time" required={required} value={time} onChange={event => onTimeChange(event.target.value)} />
+      </label>
+    </div>
+  )
 }
