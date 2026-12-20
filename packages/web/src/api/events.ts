@@ -214,6 +214,8 @@ export function mergeRun(previous: ApiRun, run: RunSummary): ApiRun {
   }
 
   if (previous.usage) next.usage = previous.usage
+  // Reply summaries come from the project list, outside the persisted run stream.
+  if (previous.scheduledReply) next.scheduledReply = previous.scheduledReply
   return next
 }
 

@@ -22,6 +22,8 @@ export const scheduledReplySchema = scheduledReplyCreateSchema.extend({
   retryAt: dueAt.optional(),
   catchUpFrom: dueAt.optional(),
 });
+export const scheduledReplySummarySchema = scheduledReplySchema.pick({ dueAt: true, status: true });
+export type ScheduledReplySummary = z.infer<typeof scheduledReplySummarySchema>;
 export type ScheduledReply = z.infer<typeof scheduledReplySchema>;
 
 export const scheduledReplyDeleteQuerySchema = z.strictObject({

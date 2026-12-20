@@ -72,6 +72,16 @@ describe('CurrentTasks', () => {
     expect(plainRow.querySelector('[data-slot="task-row-title"]')?.closest('a')?.previousElementSibling?.getAttribute('data-slot')).toBe('task-row-dot-link')
   })
 
+  it('shows a scheduled reply on its existing task row', () => {
+    renderList([run({
+      id: 'reply',
+      scheduledReply: { status: 'held', dueAt: '2026-07-14T12:15:00Z' },
+    })])
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]?.querySelector('[data-slot="task-scheduled-reply"]')?.getAttribute('title'))
+      .toBe('Reply needs confirmation')
+  })
+
   it('links each row into the task, scoped to the project, and More… into the table', () => {
     renderList([run({ id: 'a' })])
     expect(screen.getByRole('link', { name: /Task 1|Task \d+/ }).getAttribute('href')).toBe('/p/cezar/tasks/a')

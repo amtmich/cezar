@@ -93,6 +93,21 @@ describe('scheduled replies API and delivery', () => {
     expect(read).toMatchObject({ reply: null, cancellationReason: 'The GitHub pull request was merged' });
   });
 
+  it('checks the explicit subject instead of an unrelated inferred PR', async () => {
+    const pr = 'https://github.com/owner/repo/pull/42';
+    const lookup = vi.spyOn(github, 'fetchScheduledReplyPrState')
+      .mockImplementation(async (_, target) => target === pr ? 'OPEN' : null);
+    const { schedule, fire, store, run, acceptScheduledReply } = fixture();
+    await schedule();
+    store.updateRun(run.id, {
+      status: 'review', markerRefs: { pr: 42 }, referencedPullRequestUrl: pr,
+      pullRequestUrl: 'https://github.com/owner/other/pull/123',
+    });
+    expect(await fire()).toMatchObject({ status: 'accepted' });
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(expect.any(String), pr);
+    expect(acceptScheduledReply).toHaveBeenCalledOnce();
+  });
+
   it('holds a reply for a known PR when GitHub verification is unavailable', async () => {
     vi.stubEnv('CEZ_DRY_RUN', '1');
     const { schedule, fire, store, run, acceptScheduledReply } = fixture();

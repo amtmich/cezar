@@ -147,6 +147,7 @@ const stepStateSchema = z.object({
    *  `runs.json` or the SSE stream: a fresh Continue revived after a restart sees [REDACTED] where
    *  the instruction held a secret. A longer one is never written (`FRESH_PROMPT_MAX`). */
   freshPrompt: z.string().max(FRESH_PROMPT_MAX).optional().catch(undefined),
+  scheduledReplyId: z.uuid().optional().catch(undefined),
   toolPolicy: stepToolPolicySchema.optional(),
   /** Canonical provider/model identity resolved for this step. Optional so older runs.json files
    *  remain readable and auto-model steps can retain an absent identity. */
@@ -648,14 +649,14 @@ export type StepState = z.infer<typeof stepStateSchema>;
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
 export type RunRecord = z.infer<typeof runRecordSchema>;
 
-type PublicStepState = Omit<RunRecord['steps'][number], 'publicSessionId'> & { sessionIdProjected?: true };
+type PublicStepState = Omit<RunRecord['steps'][number], 'publicSessionId' | 'scheduledReplyId'> & { sessionIdProjected?: true };
 
 /** Raw provider handles are for Continue and disk recovery; views only get their public projection. */
 export function publicRunRecord(run: RunRecord): Omit<RunRecord, 'steps'> & { steps: PublicStepState[] } {
-  if (!run.steps?.some((step) => step.publicSessionId !== undefined)) return run;
+  if (!run.steps?.some((step) => step.publicSessionId !== undefined || step.scheduledReplyId !== undefined)) return run;
   return {
     ...run,
-    steps: run.steps.map(({ publicSessionId, ...step }) => publicSessionId === undefined
+    steps: run.steps.map(({ publicSessionId, scheduledReplyId: _scheduledReplyId, ...step }) => publicSessionId === undefined
       ? step
       : { ...step, sessionId: publicSessionId, sessionIdProjected: true }),
   };

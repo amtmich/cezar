@@ -1,7 +1,7 @@
 import { randomUUID as scheduledReplyId } from 'node:crypto';
 import { scheduledReplyCreateSchema, scheduledReplyPatchSchema, scheduledReplyRevisionSchema, scheduledReplyDeleteQuerySchema, scheduledReplyActionParamSchema, scheduledReplyActionResponseSchema } from '@open-mercato/cezar-contract';
-import { listScheduledReplies, ScheduledReplyStore } from '../automations/scheduled-reply-store.ts';
-import { activeScheduledReply, deliverScheduledReply, editableScheduledReply, scheduledReplyInputMarker } from './scheduled-replies.ts';
+import { ScheduledReplyStore } from '../automations/scheduled-reply-store.ts';
+import { activeScheduledReply, deliverScheduledReply, editableScheduledReply, scheduledReplyInputMarker, scheduledReplySummaries } from './scheduled-replies.ts';
 import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
@@ -5888,12 +5888,13 @@ export function createAppParts(deps: ServerDeps) {
     // `workflowDef` is ~1.3 MB per run; the list leaves it out (`?full=1` opts back in, GET /runs/:id is always complete).
     .get('/runs', queryZodValidator(runsListQuerySchema), (c) => {
       const full = c.req.valid('query').full === '1';
-      return c.json(
-        c
-          .get('project')
-          .store.listRuns()
-          .map((run) => withUsage(full || !run.workflowDef ? run : { ...run, workflowDef: undefined })),
-      );
+      const { store, dataDir } = c.get('project');
+      const scheduledReplies = scheduledReplySummaries(dataDir);
+      return c.json(store.listRuns().map((run) => {
+        const record = withUsage(full || !run.workflowDef ? run : { ...run, workflowDef: undefined });
+        const scheduledReply = scheduledReplies.get(run.id);
+        return scheduledReply ? { ...record, scheduledReply } : record;
+      }));
     })
 
     // Registered before the `/:id/...` routes so "archive-finished" and "read-all"
@@ -9747,13 +9748,7 @@ export function createAppParts(deps: ServerDeps) {
           owned ? owned.store.listRuns() : readRunIndexFromDisk(join(project.root, '.ai/cezar'))
         ).sort(byLastActivityDesc);
         if (recent.length > RUNS_INDEX_PER_PROJECT) truncated.push(project.id);
-        const scheduledReplies = new Map<string, NonNullable<RunIndexEntry['scheduledReply']>>();
-        try {
-          for (const reply of listScheduledReplies(join(project.root, '.ai/cezar'))) {
-            if (reply.status === 'accepted' || reply.status === 'cancelled') continue;
-            scheduledReplies.set(reply.runId, { dueAt: reply.dueAt, status: reply.status });
-          }
-        } catch { /* An unreadable reply store must not hide the project's tasks. */ }
+        const scheduledReplies = scheduledReplySummaries(join(project.root, '.ai/cezar'));
         const mentioned: number[] = [];
         for (const run of recent.slice(0, RUNS_INDEX_PER_PROJECT)) {
           const reply = scheduledReplies.get(run.id);

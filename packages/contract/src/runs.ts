@@ -1,4 +1,4 @@
-import { scheduledReplySchema } from './scheduled-replies.ts';
+import { scheduledReplySummarySchema } from './scheduled-replies.ts';
 import { trackerAccessSchema } from './tracker-operations.ts';
 import { deferredBindingSchema, queueWaitReasonSchema } from './deferred-start-state.ts';
 import { z } from 'zod';
@@ -257,6 +257,7 @@ export type RunLiveUsage = z.infer<typeof runLiveUsageSchema>;
  * there — these are additive fields, and an absent one means "this run predates it".
  */
 export const runRecordSchema = z.object({
+  scheduledReply: scheduledReplySummarySchema.optional(),
   id: z.string(),
   title: z.string(),
   /** Display title (#389): auto-derived from the first agent turn, or the user's inline edit
@@ -629,7 +630,7 @@ export type ApiRun = z.infer<typeof apiRunSchema>;
  * different labels in one palette.
  */
 export const runIndexEntrySchema = z.object({
-  scheduledReply: scheduledReplySchema.pick({ dueAt: true, status: true }).optional(),
+  scheduledReply: scheduledReplySummarySchema.optional(),
   worktreeLifecycle: worktreeLifecycleProjectionSchema.optional(),
   /** The registered project this run belongs to. Joins against `GET /projects`. */
   projectId: z.string(),

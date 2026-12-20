@@ -66,6 +66,9 @@ export function useScheduledReplyControl({ runId, draftText, blocked, onSchedule
     try {
       await action()
       void queryClient.invalidateQueries({ queryKey: ['workspace', 'runs-index'] })
+      void queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey[1] === 'runs' && queryKey[2] === 'list',
+      })
       setMode(undefined)
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error))

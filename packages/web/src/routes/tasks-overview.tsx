@@ -1,3 +1,4 @@
+import { ScheduledReplyLabel } from '@/components/scheduled-reply-label'
 import { ScheduledTasks } from '@/components/scheduled-tasks'
 import { useScheduledTasksGate } from '@/lib/scheduled-tasks-gate'
 import { runModelLine, titleWithModel } from '@/lib/actual-model'
@@ -1593,6 +1594,7 @@ function TitleCell({
         {quiet ? <StatusDescription id={statusId} attention={deriveAttention(run)} /> : null}
         {unread ? <UnreadMarker /> : null}
       </Link>
+      {run.scheduledReply ? <ScheduledReplyLabel reply={run.scheduledReply} /> : null}
       {/* One chip plus `+N`: the title keeps the cell's width. */}
       <RunTagChips tags={run.tags} max={1} className="shrink-0" />
       {/* What a DISPATCHED row is for — `review` or `implement` — so a tester can tell a child
@@ -1836,6 +1838,7 @@ const TaskCard = React.memo(function TaskCard({
         ) : null}
         {quiet ? null : title}
       </div>
+      {run.scheduledReply ? <div className="mt-1"><ScheduledReplyLabel reply={run.scheduledReply} /></div> : null}
       <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-meta font-medium text-muted-foreground tabular-nums">
         <span>{workflowLabel(run)}</span>
         {queuePosition !== null ? (

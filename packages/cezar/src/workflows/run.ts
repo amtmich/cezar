@@ -6615,6 +6615,7 @@ export class RunManager {
     }
     this.store.flush({ throwOnError: true });
     this.store.appendEvent(runId, { type: 'scheduled-reply.accepted', scheduledReplyId: replyId });
+    void this.pump();
     return { ok: true };
   }
 
@@ -7339,7 +7340,12 @@ export class RunManager {
       });
       // Only the step survives a restart; it carries the instruction until the session opens.
       // Past the schema's cap the reload would drop it; the revive then opens with FRESH_RESTART_PROMPT.
-      if ((freshRequested || opts.scheduledReplyId) && !previous && prompt.length <= FRESH_PROMPT_MAX) this.store.updateStep(runId, stepId, { freshPrompt: prompt });
+      if ((freshRequested || opts.scheduledReplyId) && !previous && prompt.length <= FRESH_PROMPT_MAX) {
+        this.store.updateStep(runId, stepId, {
+          freshPrompt: prompt,
+          ...(opts.scheduledReplyId ? { scheduledReplyId: opts.scheduledReplyId } : {}),
+        });
+      }
       if (!agentSwitch || (!priorStep && !this.active.has(runId) && !this.starting.has(runId))) this.queue.push(runId);
       this.store.updateRun(runId, {
         status: 'queued',
@@ -7482,9 +7488,12 @@ export class RunManager {
     }
     const record = this.store.getRun(runId);
     if (record?.worktree !== false && record?.worktreePath !== this.repoRoot) await this.restoreWorktreeDeps(runId, record?.worktreePath);
+    const continuationStep = record?.steps.find((step) => step.id === stepId);
+    const scheduledReplyId = continuationStep?.scheduledReplyId;
+    const scheduledReplyText = scheduledReplyId ? continuationStep?.freshPrompt : undefined;
     const continuationReasoningEffort = agentModelsLocked(this.repoRoot)
       ? undefined
-      : record?.steps.find((step) => step.id === stepId)?.reasoningEffort;
+      : continuationStep?.reasoningEffort;
     // A provider/account switch cannot resume the old provider-owned session. Reconstruct the
     // portable context from Cezar's durable record + redacted event stream before this new turn's
     // user-message is appended. This works even when the interrupted agent never wrote HANDOFF.md.
@@ -7584,7 +7593,8 @@ export class RunManager {
       stepId,
       text: this.store.getRun(runId)?.fallbackEpisode?.current?.stepId === stepId
         ? 'Sent automatically by cezar: Continue this task from the previous agent’s handoff and the existing worktree.'
-        : prompt,
+        : scheduledReplyText ?? prompt,
+      ...(scheduledReplyId ? { scheduledReplyId } : {}),
       imageCount: openingImages.filter((b) => b.type === 'image').length,
       ...(attachments.length ? { images: attachments.map((saved) => saved.url) } : {}),
     });

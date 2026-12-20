@@ -1351,11 +1351,16 @@ export function useOpenTargets() {
   })
 }
 
+const pollScheduledReplies = (query: { state: { data?: ApiRun[] } }): number | false =>
+  query.state.data?.some(({ scheduledReply }) =>
+    scheduledReply?.status === 'pending' || scheduledReply?.status === 'delivering') ? 15_000 : false
+
 /** The authoritative run list. */
 export function useRuns<TData = ApiRun[]>(select?: (runs: ApiRun[]) => TData) {
   return useQuery({
     queryKey: queryKeys.runs.list(),
     queryFn: ({ signal }) => getRuns({ signal }),
+    refetchInterval: pollScheduledReplies,
     select,
   })
 }
@@ -1432,6 +1437,7 @@ export function useProjectRuns<TData = ApiRun[]>(
     queryKey: [boot ? 'default' : projectId, 'runs', 'list'] as const,
     queryFn: ({ signal }) => getProjectRuns(projectId, { signal }),
     enabled,
+    refetchInterval: pollScheduledReplies,
     select,
   })
 }

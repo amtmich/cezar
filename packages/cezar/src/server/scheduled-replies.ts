@@ -1,6 +1,6 @@
-import type { ScheduledReply } from '@open-mercato/cezar-contract';
+import type { ScheduledReply, ScheduledReplySummary } from '@open-mercato/cezar-contract';
 import { fireScheduledReply } from '../automations/scheduled-reply-runner.ts';
-import type { ScheduledReplyStore } from '../automations/scheduled-reply-store.ts';
+import { listScheduledReplies, type ScheduledReplyStore } from '../automations/scheduled-reply-store.ts';
 import { isGithubHost } from '../github-hosts.ts';
 import { isIdleParked, type RunRecord, type RunStore } from '../runs/store.ts';
 import { openTaskAsks } from '../runs/task-asks.ts';
@@ -15,20 +15,28 @@ export function scheduledReplyInputMarker(store: RunStore, run: RunRecord): stri
   return String(latest?.seq ?? 0);
 }
 
-function knownPr(run: RunRecord): string | number | undefined {
-  const value = run.pullRequestUrl ?? run.referencedPullRequestUrl;
-  if (value) {
-    try {
-      const url = new URL(value);
-      if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-        /^\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/.test(url.pathname) && isGithubHost(url.hostname)) {
-        return url.origin + url.pathname;
-      }
-    } catch {
-      return undefined;
+function githubPrUrl(value: string | undefined, number?: number): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    const match = /^\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)\/?$/.exec(url.pathname);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+      match && (number === undefined || Number(match[1]) === number) && isGithubHost(url.hostname)) {
+      return url.origin + url.pathname;
     }
+  } catch { /* An unusable URL cannot bind a GitHub lookup. */ }
+  return undefined;
+}
+
+function knownPr(run: RunRecord): string | number | undefined {
+  const subject = run.markerRefs?.pr;
+  if (subject !== undefined) {
+    // The explicit task subject wins over a PR link inferred from tool or agent output.
+    const referenced = githubPrUrl(run.referencedPullRequestUrl, subject);
+    if (referenced) return referenced;
   }
-  return run.prHead?.number ?? run.prNumber;
+  return githubPrUrl(run.pullRequestUrl) ?? githubPrUrl(run.referencedPullRequestUrl)
+    ?? run.prHead?.number ?? run.prNumber;
 }
 
 function wouldResume(run: RunRecord): boolean {
@@ -124,4 +132,14 @@ export function activeScheduledReply(replies: readonly ScheduledReply[], runId: 
 
 export function editableScheduledReply(reply: ScheduledReply): boolean {
   return reply.status !== 'delivering' && reply.status !== 'unknown';
+}
+
+export function scheduledReplySummaries(dataDir: string): Map<string, ScheduledReplySummary> {
+  const summaries = new Map<string, ScheduledReplySummary>();
+  try {
+    for (const { runId, dueAt, status } of listScheduledReplies(dataDir)) {
+      if (status !== 'accepted' && status !== 'cancelled') summaries.set(runId, { dueAt, status });
+    }
+  } catch { /* An unreadable reply store must not hide tasks. */ }
+  return summaries;
 }

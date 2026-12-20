@@ -1,3 +1,4 @@
+import { ScheduledReplyLabel } from '@/components/scheduled-reply-label'
 import * as React from 'react'
 import { useLocation } from 'react-router'
 
@@ -147,6 +148,7 @@ const CurrentTaskRow = React.memo(function CurrentTaskRow({
         >
           {displayTitle}
         </span>
+        {run.scheduledReply ? <ScheduledReplyLabel reply={run.scheduledReply} compact /> : null}
         {age ? (
           <span data-slot="task-row-age" className={cn('shrink-0 text-meta text-soft-foreground tabular-nums', hasActions && ROW_META_YIELD_CLASS)}>
             {age}

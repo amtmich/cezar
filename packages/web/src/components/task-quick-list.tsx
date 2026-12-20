@@ -1,3 +1,4 @@
+import { ScheduledReplyLabel } from '@/components/scheduled-reply-label'
 import { queueWaitLabel } from '@/lib/queue-wait-label'
 import { titleWithModel } from '@/lib/actual-model'
 import { ScheduledTasks } from '@/components/scheduled-tasks'
@@ -545,6 +546,7 @@ const RunRow = React.memo(function RunRow({
           {variant ? variantLabel(run, showTokens, showCost) : displayTitle}
           {run.queueWaitReason && <span className="block truncate text-meta font-normal text-muted-foreground">{queueWaitLabel(run.queueWaitReason)}</span>}
         </span>
+        {run.scheduledReply ? <ScheduledReplyLabel reply={run.scheduledReply} compact /> : null}
         {/* The trailing metadata, as one unit that gives its place to the row's actions whenever
             they show — see `ROW_ACTIONS_CLASS`. `contents`, so each item still lays out in the
             Link's own flex row. */}
