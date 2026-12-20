@@ -1,3 +1,6 @@
+import type { ScheduledReply } from '@open-mercato/cezar-contract';
+import { ScheduledReplyStore } from './scheduled-reply-store.ts';
+import { scheduledReplyDueAt } from './scheduled-reply-runner.ts';
 import { runEventPollCycle, launchEventCandidate } from './event-poll-cycle.ts';
 import type { AutomationCoordinator } from './coordinator.ts';
 import { POLL_RECORD_CEILING } from './github-poller.ts';
@@ -46,6 +49,7 @@ export interface ProjectAutomationHandle {
   tracker?: { getDriver: () => Promise<TrackerDriver | TrackerFailure>; poller: TrackerPoller };
   launch?: AutomationLauncher;
   launchSchedule?: ScheduleLauncher;
+  fireScheduledReply?: (reply: ScheduledReply, now: number) => Promise<unknown>;
   launchTracker?: TrackerAutomationLauncher;
   onChange?: (automationId: string, revision: number) => void;
   now?: () => number;
@@ -358,7 +362,7 @@ export class WorkspaceAutomationScheduler {
   private async resolveMissingHandles(): Promise<void> {
     const { coordinator, handle, resolveHandle } = this.options;
     if (!resolveHandle) return;
-    await Promise.all(coordinator.enabledProjectIds().map(async (projectId) => {
+    await Promise.all(coordinator.enabledProjectIds(true).map(async (projectId) => {
       const store = coordinator.store(projectId);
       if (!store || handle(projectId, store)) return;
       try {
@@ -389,7 +393,7 @@ export class WorkspaceAutomationScheduler {
     const now = this.options.now?.() ?? Date.now();
     const due: Array<{ key: string; at: number; retryAfterMs: number; fire: () => Promise<unknown> }> = [];
     const live = new Set<string>();
-    for (const projectId of this.options.coordinator.enabledProjectIds()) {
+    for (const projectId of this.options.coordinator.enabledProjectIds(true)) {
       const store = this.options.coordinator.store(projectId);
       if (!store) continue;
       const handle = this.options.handle(projectId, store);
@@ -400,6 +404,23 @@ export class WorkspaceAutomationScheduler {
         continue;
       }
       this.unarmed.delete(projectId);
+      const fireReply = handle.fireScheduledReply;
+      if (fireReply) {
+        try {
+          for (const reply of new ScheduledReplyStore(store.dataDir, store).list()) {
+            const at = scheduledReplyDueAt(reply);
+            if (at === undefined) continue;
+            const key = `${projectId}:scheduled-reply:${reply.id}`;
+            live.add(key);
+            due.push({
+              key, at: this.notBefore(key, at, now, MIN_RETRY_MS), retryAfterMs: MIN_RETRY_MS,
+              fire: () => fireReply(reply, this.options.now?.() ?? Date.now()),
+            });
+          }
+        } catch (error) {
+          this.options.warn?.(`Cannot schedule replies for ${projectId}: ${String(error)}`);
+        }
+      }
       for (const definition of store.list().filter((item) => item.enabled)) {
         const key = `${projectId}:${definition.id}`;
         live.add(key);

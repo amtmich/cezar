@@ -1,3 +1,7 @@
+import {
+  scheduledReplyActionResponseSchema, scheduledReplyReadSchema,
+  type scheduledReplyCreateSchema, type scheduledReplyPatchSchema,
+} from '@open-mercato/cezar-api-client'
 import { apiKeyProblemResponseSchema, type ApiKeyConnectionInput, type ApiKeyRecheckInput, type CreateApiKeyAccountInput, type SignOutApiKeyAccountResponse } from '@open-mercato/cezar-api-client'
 import type { GithubAssetResponse } from '@open-mercato/cezar-api-client'
 import type { z } from 'zod'
@@ -3494,4 +3498,23 @@ export async function editRunTags(id: string, delta: RunTagsDeltaInput): Promise
     }),
     `${runPath(id)}/tags`,
   )
+}
+
+export function scheduledReplyApi(id: string) {
+  const param = { projectId: queryScope(), id: encodeURIComponent(id) }
+  const route = cez.api.v1.p[':projectId'].runs[':id']['scheduled-reply']
+  const path = runPath(id, '/scheduled-reply')
+  return {
+    read: async (signal?: AbortSignal) => unwrapValidated(await route.$get({ param }, init({ signal })), path, scheduledReplyReadSchema),
+    create: async (json: z.input<typeof scheduledReplyCreateSchema>) =>
+      unwrapValidated(await route.$post({ param, json }), path, scheduledReplyActionResponseSchema),
+    edit: async (json: z.input<typeof scheduledReplyPatchSchema>) =>
+      unwrapValidated(await route.$patch({ param, json }), path, scheduledReplyActionResponseSchema),
+    deliver: async (action: 'send-now' | 'retry', expectedRevision: number) =>
+      unwrapValidated(await route[':action'].$post({ param: { ...param, action }, json: { expectedRevision } }),
+        path + '/' + action, scheduledReplyActionResponseSchema),
+    cancel: async (expectedRevision: number) =>
+      unwrapValidated(await route.$delete({ param, query: { expectedRevision: String(expectedRevision) } }),
+        path, scheduledReplyActionResponseSchema),
+  }
 }

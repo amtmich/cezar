@@ -47,6 +47,7 @@ export const DATA_GITIGNORE_ENTRIES = [
   'tracker-association.lock/',
   'launch-key',
   'automations.json',
+  'scheduled-replies/',
   'automations.json.tmp',
   'automation-state.json',
   'automation-state.json.tmp',

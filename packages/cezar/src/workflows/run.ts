@@ -1,3 +1,4 @@
+import { ScheduledReplyStore } from '../automations/scheduled-reply-store.ts';
 import type { ApiKeyAccountState, StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
 import { readOnlyEnv } from '../core/read-only-env.ts';
 import { untrustedCheckEnv } from './untrusted-check-env.ts';
@@ -633,6 +634,7 @@ interface SendMessageOptions {
 interface ContinueRunOptions {
   /** The user's own Continue (the route): it answers `askRequestId`, or flags open cards as replied-in-chat. */
   reply?: { askRequestId?: string };
+  scheduledReplyId?: string;
   text?: string;
   images?: PastedContent[];
   runner?: RunnerId;
@@ -3122,7 +3124,7 @@ export class RunManager {
       const fresh = queuedContinuation.freshContext === true;
       const resume = !switched && !fresh && !queuedContinuation.startNewSession && sessionBackend === backend && accountMatches;
       // RESTART_CONTINUATION_PROMPT says to pick up from the handoff, which a fresh read must not.
-      const restartPrompt = fresh ? queuedContinuation.freshPrompt ?? FRESH_RESTART_PROMPT : RESTART_CONTINUATION_PROMPT;
+      const restartPrompt = queuedContinuation.freshPrompt ?? (fresh ? FRESH_RESTART_PROMPT : RESTART_CONTINUATION_PROMPT);
       this.pendingContinuations.set(run.id, {
         stepId: queuedContinuation.id,
         sessionId: resume ? sessionStep?.sessionId : undefined,
@@ -6579,6 +6581,43 @@ export class RunManager {
     this.setDeferred(runId, unsent);
   }
 
+  acceptScheduledReply(runId: string, text: string, replyId: string): { ok: boolean; error?: string; retry?: true; hold?: true } {
+    const run = this.store.getRun(runId);
+    if (!run || run.archived || run.landing?.status === 'landed') return { ok: false, error: 'Task is unavailable' };
+    if (openTaskAsks(run.asks).length || this.active.get(runId)?.graphAnswer) {
+      return { ok: false, hold: true, error: 'Answer the pending question separately' };
+    }
+    const budget = run.dispatch?.budgetUsd;
+    if (budget !== undefined && (run.costUsd ?? 0) >= budget) {
+      return { ok: false, error: 'The dispatched task has spent its allotted budget' };
+    }
+    const content: PastedContent[] = [{ type: 'text', text }];
+    if (this.deliverMessage(runId, content, true, undefined, undefined, replyId)) {
+      this.store.appendEvent(runId, { type: 'scheduled-reply.accepted', scheduledReplyId: replyId });
+      return { ok: true };
+    }
+    if (run.status === 'queued') {
+      const refusal = queuedStackRefusal(this.dataDir, run, content);
+      if (refusal) return { ok: false, error: refusal };
+      if (!this.enqueueMessage(runId, content)) return { ok: false, retry: true, error: 'Waiting for the task session' };
+    } else {
+      if (!CONTINUABLE_STATUSES.includes(run.status) && !isIdleParked(run)) {
+        return { ok: false, retry: true, error: 'Waiting for a deliverable task session' };
+      }
+      // A Continue accepted only into the active run's teardown would be held in memory.
+      if (this.active.has(runId) || this.starting.has(runId)) {
+        return { ok: false, retry: true, error: 'Waiting for the previous task session to close' };
+      }
+      if (!run.steps.some((step) => step.sessionId)) return { ok: false, error: 'No task session is available to resume' };
+      if (text.length > FRESH_PROMPT_MAX) return { ok: false, error: 'Reply is too long to persist with Continue' };
+      const result = this.continueRun(runId, { text, scheduledReplyId: replyId }, true);
+      if (!result.ok) return result;
+    }
+    this.store.flush({ throwOnError: true });
+    this.store.appendEvent(runId, { type: 'scheduled-reply.accepted', scheduledReplyId: replyId });
+    return { ok: true };
+  }
+
   /**
    * Deliver a user message into the run's live claude session (mid-turn or
    * while `waiting`). Returns false when there is no open session — the GUI
@@ -6624,6 +6663,7 @@ export class RunManager {
     preparedUserMessage?: PreparedUserMessage,
     /** The ask this message answers: left out of the open-questions block it carries. */
     answering?: string,
+    scheduledReplyId?: string,
   ): boolean {
     if (this.lifecycle.isBlocked(runId)) return false;
     const state = this.active.get(runId);
@@ -6665,6 +6705,7 @@ export class RunManager {
         text,
         imageCount: content.filter((b) => b.type === 'image').length,
         images: persisted.map((saved) => saved.url),
+        ...(scheduledReplyId ? { scheduledReplyId } : {}),
       });
     }
     // A parked in-place run gave the working-tree lease back (`parkRepoRoot`). It must own the
@@ -7298,7 +7339,7 @@ export class RunManager {
       });
       // Only the step survives a restart; it carries the instruction until the session opens.
       // Past the schema's cap the reload would drop it; the revive then opens with FRESH_RESTART_PROMPT.
-      if (freshRequested && !previous && prompt.length <= FRESH_PROMPT_MAX) this.store.updateStep(runId, stepId, { freshPrompt: prompt });
+      if ((freshRequested || opts.scheduledReplyId) && !previous && prompt.length <= FRESH_PROMPT_MAX) this.store.updateStep(runId, stepId, { freshPrompt: prompt });
       if (!agentSwitch || (!priorStep && !this.active.has(runId) && !this.starting.has(runId))) this.queue.push(runId);
       this.store.updateRun(runId, {
         status: 'queued',
@@ -11435,6 +11476,7 @@ export class RunManager {
       this.store.updateRun(runId, {
         landing: { status: 'landed', at, branch: outcome.branch, sha: outcome.sha, pushed: outcome.pushed, files: outcome.files },
       });
+      await new ScheduledReplyStore(this.dataDir).cancelForRuns([runId], 'The task landed').catch(() => undefined);
       this.store.appendEvent(runId, {
         type: 'note',
         message: `landed ${outcome.sha.slice(0, 8)} on ${outcome.branch}${outcome.pushed ? ' and pushed' : ' (no upstream — committed locally)'}: ${outcome.files.length} file${outcome.files.length === 1 ? '' : 's'}`,

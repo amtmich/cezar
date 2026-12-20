@@ -22,6 +22,7 @@ import {
 import type { ContinueAction } from './follow-up-engine'
 import { useStopRun } from './run-confirm-dialog'
 import { RunEnginePills } from './run-engine'
+import { ScheduledReplyControl } from './scheduled-reply'
 import type { Draft } from './thread-draft'
 
 /**
@@ -177,6 +178,14 @@ export function TaskComposer({
         autocompleteSkills
         quickReplies
         getMentionCandidates={getMentionCandidates}
+      />
+      <ScheduledReplyControl
+        key={run.id}
+        runId={run.id}
+        draftText={draft.text}
+        blocked={draft.images.length ? 'Remove attachments to schedule a reply.'
+          : hasDiffComments ? 'Send or remove diff comments before scheduling a reply.' : undefined}
+        onSchedule={(schedule) => draft.submit(schedule)}
       />
       {stopRun.dialog}
     </>

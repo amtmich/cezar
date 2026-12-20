@@ -1,3 +1,4 @@
+import { pendingScheduledReplyIds } from '../automations/scheduled-reply-store.ts';
 // Count-based worktree retention (#483). A busy cockpit leaves one full repo
 // checkout per finished task under `.ai/cezar/worktrees/<runId>`; nothing bounds
 // the total, so disk saturates. This module decides *which* finished worktrees
@@ -276,7 +277,8 @@ export async function reclaimIdleWorktrees(
 ): Promise<string[]> {
   if (!Number.isFinite(days) || days <= 0) return [];
   const runs = store.listRuns().filter((run) => isIdleReclaimable(run) && !opts.isLive(run.id));
-  const ids = selectIdleWorktrees(runs, days, (opts.nowMs ?? Date.now)(), opts.activity);
+  const excluded = pendingScheduledReplyIds(join(repoRoot, '.ai/cezar'));
+  const ids = selectIdleWorktrees(runs, days, (opts.nowMs ?? Date.now)(), opts.activity, excluded);
   return reclaimSelectedWorktrees(repoRoot, store, ids, opts);
 }
 
@@ -720,7 +722,7 @@ export async function previewConfiguredReclaim(
   await take(selectReclaimableWorktrees(afterLanded, keep, new Set(inUse.keys())));
   const days = await resolveWorktreeIdleDays(repoRoot).catch(() => 0);
   const idle = runs.filter((run) => !gone.has(run.id) && isIdleReclaimable(run) && !isLive(run.id));
-  await take(selectIdleWorktrees(idle, days, (opts.nowMs ?? Date.now)(), storeActivity(store)));
+  await take(selectIdleWorktrees(idle, days, (opts.nowMs ?? Date.now)(), storeActivity(store), pendingScheduledReplyIds(join(repoRoot, '.ai/cezar'))));
   await take(runs.filter((run) => run.archived && isIdleReclaimable(run) && !isLive(run.id)).map((run) => run.id));
   return [...gone];
 }

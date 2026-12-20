@@ -53,3 +53,12 @@ This section describes 44 features. Each page explains what the feature does, wh
 | [Check session tokens and cost](/docs/features/tasks-and-sessions/usage-metrics) | See the input and output token counts and the cost reported by the agent. | Available |
 | [Compare several solutions](/docs/features/tasks-and-sessions/variants) | Run two or three variants of a task and choose the best result. | Available |
 | [Idle timeout for waiting sessions](/docs/features/tasks-and-sessions/waiting-timeout) | Choose how long an ordinary waiting session stays open. | Available |
+
+
+## Schedule a reply
+
+Type a text reply, choose **Send later**, and pick a delivery time in the server’s time zone. The server delivers it to the same task while the cockpit server is running. You can close the browser. Each task can have one outstanding reply, which you can edit, reschedule, send now, or cancel.
+
+New human input or an open task question can hold a reply for confirmation. Answer any open question separately, then send or reschedule the reply. When delivery would resume a task tied to a known GitHub pull request, the server checks the PR once. A merged PR cancels delivery. An unavailable GitHub result holds the reply.
+
+Scheduled replies support text only. `CEZ_AUTOMATIONS=0` disables scheduling and automatic delivery.

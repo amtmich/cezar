@@ -1,3 +1,5 @@
+import { ScheduledReplyStore } from './scheduled-reply-store.ts';
+import { scheduledReplyDueAt } from './scheduled-reply-runner.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { AutomationStore } from './store.ts';
@@ -89,7 +91,7 @@ export class AutomationCoordinator {
       }
       this.roots.set(project.id, project.root);
       const definitions = join(project.root, '.ai/cezar/automations.json');
-      if (existsSync(definitions)) this.store(project.id, project.root);
+      if (existsSync(definitions) || existsSync(join(project.root, '.ai/cezar/scheduled-replies/replies.json'))) this.store(project.id, project.root);
     }
   }
 
@@ -118,14 +120,23 @@ export class AutomationCoordinator {
    * build a SECOND `ProjectContext` over the boot root, double-opening the
    * `.ai/cezar` state the server takes care never to open twice.
    */
-  enabledProjectIds(): string[] {
+  enabledProjectIds(includeScheduledReplies = false): string[] {
     const chosen = new Map<string, string>();
     for (const projectId of this.opened) {
       const root = this.roots.get(projectId);
       if (root === undefined) continue;
       const key = rootKey(root);
       const store = this.stores.get(key);
-      if (!store?.list().some((definition) => definition.enabled)) continue;
+      if (!store) continue;
+      if (!store.list().some((definition) => definition.enabled)) {
+        if (!includeScheduledReplies) continue;
+        try {
+          if (!new ScheduledReplyStore(store.dataDir, store).list().some((reply) => scheduledReplyDueAt(reply) !== undefined)) continue;
+        } catch (error) {
+          this.options.warn?.(`Cannot read scheduled replies for ${projectId}: ${String(error)}`);
+          continue;
+        }
+      }
       if (!chosen.has(key) || projectId === this.options.pinned) chosen.set(key, projectId);
     }
     return [...chosen.values()];

@@ -1625,6 +1625,18 @@ const prWatchSchema = z.object({
   comments: z.array(z.unknown()).nullish(),
 });
 
+const scheduledReplyPrStateSchema = z.object({ state: z.enum(['OPEN', 'CLOSED', 'MERGED']) });
+
+export async function fetchScheduledReplyPrState(repoRoot: string, pr: string | number): Promise<'OPEN' | 'CLOSED' | 'MERGED' | null> {
+  if (process.env.CEZ_DRY_RUN === '1') return null;
+  try {
+    const raw = await gh(repoRoot, ['pr', 'view', '--json', 'state', '--', String(pr)], 10_000);
+    return scheduledReplyPrStateSchema.parse(JSON.parse(raw)).state;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What a parked monitor is waiting on, as one comparable string (#2040): the PR's state, head,
  * conflict flag, review decision, every check's status and the review/comment counts. Timings

@@ -3303,10 +3303,14 @@ export class ManagerEngine {
     return { manager, source };
   }
 
-  private async forward(path: string, init?: { method: string; body?: unknown }): Promise<Response> {
+  private async forward(path: string, init?: { method: string; body?: unknown; taskInputSource?: 'human' | 'internal' }): Promise<Response> {
     return this.deps.request(`/api/v1${path}`, {
       method: init?.method ?? 'GET',
-      headers: { host: '127.0.0.1', ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      headers: {
+        host: '127.0.0.1',
+        ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(init?.taskInputSource ? { 'x-cezar-task-input-source': init.taskInputSource } : {}),
+      },
       ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
   }
@@ -3675,6 +3679,7 @@ export class ManagerEngine {
     const composed = this.composed(id, input.text, input);
     if ('error' in composed) return composed;
     const { forward } = composed;
+    const taskInputSource = forward ? 'human' as const : 'internal' as const;
     const body = { text: composed.text, ...(forward && forward.images.length > 0 ? { images: forward.images } : {}) };
     this.rememberTaskSource(id, input.projectId, input.runId);
     // Recorded only once the task took the message: a refusal changed nothing to report.
@@ -3703,7 +3708,7 @@ export class ManagerEngine {
       const issue = model || effort ? await this.modelIssue(run.runner ?? 'claude', model, effort) : undefined;
       if (issue) return issue;
       const continued = await this.forward(`${path}/continue`, {
-        method: 'POST',
+        method: 'POST', taskInputSource,
         body: {
           ...body,
           ...(model ? { model } : {}),
@@ -3713,10 +3718,10 @@ export class ManagerEngine {
       });
       return continued.ok ? { ...sent(), ...(notice ? { notice } : {}) } : ManagerEngine.refusalOf(continued);
     }
-    const delivered = await this.forward(`${path}/messages`, { method: 'POST', body });
+    const delivered = await this.forward(`${path}/messages`, { method: 'POST', taskInputSource, body });
     if (delivered.ok) return sent();
     if (delivered.status !== 409) return ManagerEngine.refusalOf(delivered);
-    const continued = await this.forward(`${path}/continue`, { method: 'POST', body });
+    const continued = await this.forward(`${path}/continue`, { method: 'POST', taskInputSource, body });
     return continued.ok ? sent() : ManagerEngine.refusalOf(continued);
   }
 

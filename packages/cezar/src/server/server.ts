@@ -1,3 +1,7 @@
+import { randomUUID as scheduledReplyId } from 'node:crypto';
+import { scheduledReplyCreateSchema, scheduledReplyPatchSchema, scheduledReplyRevisionSchema, scheduledReplyDeleteQuerySchema, scheduledReplyActionParamSchema, scheduledReplyActionResponseSchema } from '@open-mercato/cezar-contract';
+import { ScheduledReplyStore } from '../automations/scheduled-reply-store.ts';
+import { activeScheduledReply, deliverScheduledReply, editableScheduledReply, scheduledReplyInputMarker } from './scheduled-replies.ts';
 import { loadGithubAsset } from './forge/github-assets.ts';
 import { createWebhookRoutes } from './webhooks.ts';
 import { WebhookCoordinator } from '../webhooks/coordinator.ts';
@@ -228,6 +232,10 @@ const MANAGER_AGENT_HEADER = 'x-cezar-manager-agent';
 const MANAGER_AGENT_TOKEN = randomUUID();
 // Byte lengths, not string lengths: a non-ASCII header must be a 403, never a timingSafeEqual throw.
 const managerAgentTokenMatches = (value: string | undefined): boolean => matchesPrivateToken(value, MANAGER_AGENT_TOKEN);
+function taskInputSource(managerToken: string | undefined, source: string | undefined): 'human' | 'internal' | 'unknown' {
+  if (!managerAgentTokenMatches(managerToken)) return 'human';
+  return source === 'human' || source === 'internal' ? source : 'unknown';
+}
 import {
   createManagedAccountDir,
   isManagedAccountDir,
@@ -661,6 +669,7 @@ export interface ServerDeps {
   hostSampler?: HostSampler;
   /** Re-arm the workspace automation timer after definition mutations. */
   automationsChanged?: () => void;
+  setScheduledReplyProviderCheck?: (check: Parameters<typeof deliverScheduledReply>[0]['providerError']) => void;
 }
 
 function matchesPrivateToken(received: string | undefined, expected: string | undefined): boolean {
@@ -1643,6 +1652,11 @@ export function createAppParts(deps: ServerDeps) {
   // Fallback admission asks the same gate a human Continue meets (spec 2026-10-20-agent-usage-limit-fallback).
   setFallbackProviderCheck((provider, profileId, repoRoot) =>
     providerActionError([provider], { repoRoot, profileFor: () => profileId }));
+  const checkScheduledReplyProvider: Parameters<typeof deliverScheduledReply>[0]['providerError'] = (run, repoRoot, resumes) => {
+    const provider = resumes ? providerForExistingRun(run) : providerForActiveRun(run);
+    return providerActionError([provider], { repoRoot, profileFor: () => recordedProfileFor(run, provider) });
+  };
+  deps.setScheduledReplyProviderCheck?.(checkScheduledReplyProvider);
   const openTerminal = deps.openTerminal ?? openInTerminal;
   const openFile = deps.openFile ?? openFileInDefaultApp;
   const openApp = deps.openApp ?? openInApp;
@@ -5821,6 +5835,8 @@ export function createAppParts(deps: ServerDeps) {
     const retiresQuestion = store.getRun(id)?.awaitingAnswerSince !== undefined;
     const run = store.setArchived(id, true);
     if (!run) return undefined;
+    void new ScheduledReplyStore(project.dataDir, project.automationStore)
+      .cancelForRuns([id], 'The task was archived').then(automationsChanged).catch(() => undefined);
     stopTaskProcesses(id);
     manager.reclaimWorktreesOf([id]);
     if (retiresQuestion) manager.notifyQuestionRetired?.(id);
@@ -5844,6 +5860,11 @@ export function createAppParts(deps: ServerDeps) {
       // Layouts go with the task, and only with it — archiving keeps them (spec §5.3).
       deleteRunLayouts(dataDir, id);
       const deleted = store.deleteRun(id);
+      if (deleted) {
+        await new ScheduledReplyStore(dataDir, project.automationStore)
+          .cancelForRuns([id], 'The task was deleted').catch(() => undefined);
+        automationsChanged();
+      }
       // The run's `refs/cezar/pr/<n>` goes with the last run that needed it (Phase 3).
       if (deleted && run.prHead) await manager.sweepPrHeadRefs();
       return deleted ? { code: 200 as const, status: run.status } : { code: 404 as const, error: 'not found' };
@@ -5894,7 +5915,7 @@ export function createAppParts(deps: ServerDeps) {
     })
 
     .post('/runs/archive-finished', (c) => {
-      const { store, manager } = c.get('project');
+      const { store, manager, dataDir, automationStore } = c.get('project');
       const open = store.listRuns().filter((run) => !run.archived).map((run) => run.id);
       const archived = store.archiveFinished();
       // The sweep is an archive like any other: each task it took loses its terminals (spec §6)
@@ -5903,6 +5924,8 @@ export function createAppParts(deps: ServerDeps) {
         const taken = open.filter((id) => store.getRun(id)?.archived);
         for (const id of taken) stopTaskProcesses(id);
         manager.reclaimWorktreesOf(taken);
+        void new ScheduledReplyStore(dataDir, automationStore)
+          .cancelForRuns(taken, 'The task was archived').then(automationsChanged).catch(() => undefined);
       }
       // One event for the sweep, `value` = how many it archived (summed on the dashboard).
       if (archived > 0) track('task_archived', { label: 'bulk', value: archived }, { sid: deviceSid(c.req.header('x-cezar-sid')) });
@@ -6302,6 +6325,100 @@ export function createAppParts(deps: ServerDeps) {
 
     // Live-session participation (spec 002): deliver a user message (text +
     // pasted screenshots) into the run's open claude session.
+    .get('/runs/:id/scheduled-reply', paramZodValidator(runIdParamSchema), (c) => {
+      const project = c.get('project');
+      const id = c.req.valid('param').id;
+      if (!project.store.getRun(id)) return c.json({ error: 'not found' }, 404);
+      const replies = new ScheduledReplyStore(project.dataDir, project.automationStore);
+      const items = replies.list();
+      const last = items.filter((reply) => reply.runId === id).at(-1);
+      return c.json({
+        reply: activeScheduledReply(items, id) ?? null,
+        enabled: capabilities().automations,
+        timeZone: localTimeZone(),
+        ...(last?.status === 'cancelled' && last.reason ? { cancellationReason: last.reason } : {}),
+      });
+    })
+    .post('/runs/:id/scheduled-reply', paramZodValidator(runIdParamSchema), jsonZodValidator(scheduledReplyCreateSchema), async (c) => {
+      if (!capabilities().automations) return c.json({ error: AUTOMATIONS_OFF }, 409);
+      const project = c.get('project');
+      const id = c.req.valid('param').id;
+      const input = c.req.valid('json');
+      if (Date.parse(input.dueAt) <= Date.now()) return c.json({ error: 'Choose a future time' }, 400);
+      const reply = await new ScheduledReplyStore(project.dataDir, project.automationStore).underLease((items, save) => {
+        const run = project.store.getRun(id);
+        if (!run || run.archived || run.landing?.status === 'landed' || activeScheduledReply(items, id)) return null;
+        const created = {
+          ...input, id: scheduledReplyId(), runId: id, revision: 1, status: 'pending' as const,
+          inputMarker: scheduledReplyInputMarker(project.store, run),
+        };
+        save(created);
+        return created;
+      });
+      if (!reply) return c.json({ error: 'Task is unavailable, or already has a scheduled reply' }, 409);
+      automationsChanged();
+      return c.json(scheduledReplyActionResponseSchema.parse({ reply }), 201);
+    })
+    .patch('/runs/:id/scheduled-reply', paramZodValidator(runIdParamSchema), jsonZodValidator(scheduledReplyPatchSchema), async (c) => {
+      const project = c.get('project');
+      const id = c.req.valid('param').id;
+      const input = c.req.valid('json');
+      if (input.dueAt && Date.parse(input.dueAt) <= Date.now()) return c.json({ error: 'Choose a future time' }, 400);
+      const reply = await new ScheduledReplyStore(project.dataDir, project.automationStore).underLease((items, save) => {
+        const existing = activeScheduledReply(items, id);
+        const run = project.store.getRun(id);
+        if (!run || !existing || existing.revision !== input.expectedRevision || !editableScheduledReply(existing)) return null;
+        const updated = {
+          ...existing,
+          ...(input.text === undefined ? {} : { text: input.text }),
+          ...(input.dueAt === undefined ? {} : {
+            dueAt: input.dueAt, status: 'pending' as const,
+            inputMarker: scheduledReplyInputMarker(project.store, run),
+          }),
+          revision: existing.revision + 1,
+        };
+        if (input.dueAt !== undefined) {
+          delete updated.retryAt;
+          delete updated.catchUpFrom;
+          delete updated.reason;
+        }
+        save(updated);
+        return updated;
+      });
+      if (!reply) return c.json({ error: 'Scheduled reply changed or delivery is in progress' }, 409);
+      automationsChanged();
+      return c.json(scheduledReplyActionResponseSchema.parse({ reply }));
+    })
+    .post('/runs/:id/scheduled-reply/:action', paramZodValidator(scheduledReplyActionParamSchema), jsonZodValidator(scheduledReplyRevisionSchema), async (c) => {
+      const project = c.get('project');
+      const id = c.req.valid('param').id;
+      const replies = new ScheduledReplyStore(project.dataDir, project.automationStore);
+      const existing = activeScheduledReply(replies.list(), id);
+      if (!existing || !editableScheduledReply(existing)) return c.json({ error: 'No deliverable scheduled reply' }, 409);
+      const reply = await deliverScheduledReply({
+        replies, store: project.store, manager: project.manager, root: project.root,
+        id: existing.id, revision: c.req.valid('json').expectedRevision, now: Date.now(),
+        manual: true, confirmNewInput: c.req.valid('param').action === 'send-now', providerError: checkScheduledReplyProvider,
+      });
+      if (!reply) return c.json({ error: 'Scheduled reply changed or delivery is in progress' }, 409);
+      automationsChanged();
+      return c.json(scheduledReplyActionResponseSchema.parse({ reply }));
+    })
+    .delete('/runs/:id/scheduled-reply', paramZodValidator(runIdParamSchema), queryZodValidator(scheduledReplyDeleteQuerySchema), async (c) => {
+      const project = c.get('project');
+      const id = c.req.valid('param').id;
+      const { expectedRevision } = c.req.valid('query');
+      const reply = await new ScheduledReplyStore(project.dataDir, project.automationStore).underLease((items, save) => {
+        const existing = activeScheduledReply(items, id);
+        if (!existing || existing.revision !== expectedRevision || existing.status === 'delivering') return null;
+        const cancelled = { ...existing, status: 'cancelled' as const, revision: existing.revision + 1, reason: 'Cancelled by user' };
+        save(cancelled);
+        return cancelled;
+      });
+      if (!reply) return c.json({ error: 'Scheduled reply changed or delivery is in progress' }, 409);
+      automationsChanged();
+      return c.json(scheduledReplyActionResponseSchema.parse({ reply }));
+    })
     .post('/runs/:id/messages', jsonZodValidator(messageSchema), async (c) => {
       const { root: repoRoot, dataDir, store, manager } = c.get('project');
       const id = c.req.param('id');
@@ -6312,6 +6429,12 @@ export function createAppParts(deps: ServerDeps) {
       const receipt = parsed.data.idempotencyKey ? await messageReceipts.claim(`${id}:${parsed.data.idempotencyKey}`) : undefined;
       if (receipt && 'prior' in receipt) return c.json(receipt.prior);
       let answered: MessageResponse | undefined;
+      const source = taskInputSource(c.req.header(MANAGER_AGENT_HEADER), c.req.header('x-cezar-task-input-source'));
+      const accept = <T extends MessageResponse>(response: T) => {
+        store.appendEvent(id, { type: 'task-input.accepted', source });
+        answered = response;
+        return c.json(response);
+      };
       try {
         // A card answered from a stale tab (Questions inbox spec); inside the try so the receipt settles.
         if (askAlreadyClosed(run, parsed.data.askRequestId)) return c.json({ error: QUESTION_ALREADY_CLOSED }, 409);
@@ -6340,7 +6463,7 @@ export function createAppParts(deps: ServerDeps) {
         //   starting up or between sessions → buffered (1408d7cb) · anything else → 409
         // Sent from an ask card it answers that card; typed, it flags open cards (Questions inbox spec).
         const reply = parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {};
-        if (manager.sendMessage(id, content, reply)) return c.json((answered = { delivered: true as const }));
+        if (manager.sendMessage(id, content, reply)) return accept({ delivered: true });
 
         const currentRun = store.getRun(id);
         // Bounds apply only to a message that is actually about to be stacked. Without this
@@ -6354,8 +6477,8 @@ export function createAppParts(deps: ServerDeps) {
         }
 
         const queued = manager.enqueueMessage(id, content);
-        if (queued) return c.json((answered = { queued: true as const, message: queued }));
-        if (manager.deferMessage(id, content, { ...reply, userReply: true })) return c.json((answered = { deferred: true as const }));
+        if (queued) return accept({ queued: true, message: queued });
+        if (manager.deferMessage(id, content, { ...reply, userReply: true })) return accept({ deferred: true });
         return c.json({ error: 'session closed' }, 409);
       } finally {
         if (receipt && 'settle' in receipt) receipt.settle(answered);
@@ -6410,6 +6533,7 @@ export function createAppParts(deps: ServerDeps) {
         ...(images !== undefined ? { images } : {}),
       });
       if (!message) return c.json({ error: 'run already started' }, 409);
+      store.appendEvent(id, { type: 'task-input.accepted', source: 'human' });
       return c.json({ message });
     })
 
@@ -6423,6 +6547,7 @@ export function createAppParts(deps: ServerDeps) {
         return c.json({ error: 'not found' }, 404);
       }
       if (!manager.removeQueuedMessage(id, msgId)) return c.json({ error: 'run already started' }, 409);
+      store.appendEvent(id, { type: 'task-input.accepted', source: 'human' });
       return c.json({ removed: true });
     })
 
@@ -6524,6 +6649,10 @@ export function createAppParts(deps: ServerDeps) {
           reply: parsed.data.askRequestId ? { askRequestId: parsed.data.askRequestId } : {},
         });
         if (!result.ok) return c.json({ error: result.error }, 409);
+        store.appendEvent(id, {
+          type: 'task-input.accepted',
+          source: taskInputSource(c.req.header(MANAGER_AGENT_HEADER), c.req.header('x-cezar-task-input-source')),
+        });
         return c.json((answered = { continued: true as const }));
       } finally {
         if (receipt && 'settle' in receipt) receipt.settle(answered);
@@ -10556,6 +10685,8 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
   // reason `capabilities()` is inside `createApp`: tests flip the variable between apps.
   const automationsEnabled = () => resolveCapabilities(process.env, deps.bindHost).automations;
   let rescheduleAutomations = () => {};
+  let scheduledReplyProviderCheck: Parameters<typeof deliverScheduledReply>[0]['providerError'] =
+    async () => 'Provider availability is not yet known';
   const appCleanups: Array<() => void> = [];
   let managerEngine: ManagerEngine | undefined;
   let diskGuard: DiskGuard | undefined;
@@ -10573,6 +10704,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     skillsUpdate,
     socketHub,
     automationsChanged: () => rescheduleAutomations(),
+    setScheduledReplyProviderCheck: (check) => { scheduledReplyProviderCheck = check; },
   });
   // SECURITY: default to loopback. This server executes agents locally and its endpoints are
   // same-origin-trusted (only /api/health is CORS-open); binding to a non-loopback host would
@@ -10638,6 +10770,16 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
         deferredHoldUntil,
         validateDeferred: async definition => validateDeferredBinding(project.root, definition),
         deferredRunIds: async (id, ids) => (await contextOf()).store.listPersistedRuns().filter(r => ids.includes(r.id) && r.automationTrigger?.automationId === id).map(r => r.id),
+        fireScheduledReply: async (reply, now) => {
+          const context = await contextOf();
+          const result = await deliverScheduledReply({
+            replies: new ScheduledReplyStore(store.dataDir, store), store: context.store, manager: context.manager,
+            root: context.root, id: reply.id, revision: reply.revision, now,
+            providerError: scheduledReplyProviderCheck,
+          });
+          if (!result) throw new Error('Scheduled reply lease or revision changed');
+          return result;
+        },
         launchSchedule: async (definition, occurrence, receiptId) => {
           const context = await contextOf();
           return launchScheduledRun({ root: context.root, manager: context.manager, store: context.store, definition, occurrence, receiptId, projectName: basename(context.root), timeZone: localTimeZone(), dispatchEnabled });
